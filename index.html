@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Direnç Renk Kodu Okuyucu</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1b1f24; --mut:#667085; --acc:#1f6feb; --line:#e3e6ea; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width:680px; margin:0 auto; padding:16px; }
+  h1 { font-size:1.35rem; margin:8px 0 2px; }
+  .sub { color:var(--mut); margin:0 0 14px; font-size:.95rem; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; margin-bottom:12px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; }
+  button, .btn { appearance:none; border:1px solid var(--line); background:#fff; color:var(--ink); padding:10px 14px; border-radius:10px; font-size:1rem; cursor:pointer; }
+  button.primary { background:var(--acc); border-color:var(--acc); color:#fff; }
+  button:disabled { opacity:.5; cursor:default; }
+  input[type=file] { display:none; }
+  canvas { width:100%; height:auto; border-radius:8px; background:#222; touch-action:none; display:block; }
+  label.s { display:block; font-size:.9rem; color:var(--mut); margin-top:10px; }
+  input[type=range] { width:100%; }
+  .status { font-size:.95rem; color:var(--mut); min-height:1.3em; }
+  .err { color:#b42318; }
+  .result { font-size:1.9rem; font-weight:700; margin:4px 0; }
+  .bands { display:flex; gap:10px; flex-wrap:wrap; margin:10px 0; }
+  .band { text-align:center; font-size:.85rem; }
+  .sw { width:44px; height:44px; border-radius:50%; border:2px solid #999; margin:0 auto 4px; }
+  select { font-size:.9rem; padding:4px; max-width:96px; }
+  .gal { display:flex; gap:8px; overflow-x:auto; padding-bottom:4px; }
+  .gal img { height:72px; border-radius:8px; border:2px solid var(--line); cursor:pointer; }
+  .small { font-size:.85rem; color:var(--mut); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Direnç Renk Kodu Okuyucu</h1>
+  <p class="sub">Direncin fotoğrafını yükle, çerçeveyi direncin üzerine oturt, değeri oku.</p>
+
+  <div class="card">
+    <div class="row">
+      <label class="btn">Fotoğraf yükle<input id="file" type="file" accept="image/*"></label>
+      <label class="btn">Kamera<input id="cam" type="file" accept="image/*" capture="environment"></label>
+    </div>
+    <p class="small" style="margin:10px 0 4px">Ya da örnek dene:</p>
+    <div id="gal" class="gal"></div>
+  </div>
+
+  <div class="card" id="work" hidden>
+    <canvas id="view" width="640" height="480"></canvas>
+    <label class="s">Çerçeveyi sürükleyerek direncin üzerine getir</label>
+    <label class="s">Döndür <span id="rotv"></span></label>
+    <input id="rot" type="range" min="-180" max="180" value="0">
+    <label class="s">Boyut <span id="sizev"></span></label>
+    <input id="size" type="range" min="5" max="90" value="30">
+    <div class="row" style="margin-top:12px">
+      <button class="primary" id="read">Oku</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="status" id="status">Model yükleniyor…</div>
+    <div id="out" hidden>
+      <div class="result" id="value"></div>
+      <div class="small" id="tol"></div>
+      <div class="bands" id="bands"></div>
+      <div class="small">Bir renk yanlışsa listeden düzelt, değer yeniden hesaplanır.</div>
+      <details><summary class="small">Ayrıntı</summary><pre id="dbg" class="small" style="white-space:pre-wrap;font-size:11px"></pre></details>
+    </div>
+  </div>
+
+  <p class="small">GEP1020 Final Projesi · Google Teachable Machine ile eğitilmiş görüntü modeli kullanır. Model yalnızca kendi çektiğim direnç fotoğraflarıyla eğitilmiştir ve yalnızca siyah, kahverengi, kırmızı, turuncu, sarı ve altın (tolerans) bantlarını tanır.</p>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@1.3.1/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@0.8/dist/teachablemachine-image.min.js"></script>
+<script>
+/* ===== Ayarlar ===== */
+const MODEL_URL = "https://teachablemachine.withgoogle.com/models/9_jRTulQP/";   // örn. https://teachablemachine.withgoogle.com/models/XXXX/
+const WIN_W = 0.14;      // pencere genişliği (gövde uzunluğuna oranı)
+const STEP  = 0.04;      // kaydırma adımı (gövde uzunluğuna oranı)
+const MIN_PROB = 0.5;    // pencere etiketi için en düşük olasılık
+let MIN_PROB_USE = MIN_PROB;
+let lastDebug = "";
+const MIN_RUN = 2;       // bir bant sayılması için art arda pencere sayısı
+const ASPECT = 2.2;      // gövde uzunluk / yükseklik
+/* "Örnek dene" galerisi: dosya, merkez (0-1), boyut (0-1, görüntü genişliğine oranı), açı (derece) */
+const SAMPLES = [
+  { src:"ornekler/ornek1.jpg", cx:0.4563, cy:0.5285, size:0.1070, rot:15 }, // 330_ohm
+  { src:"ornekler/ornek2.jpg", cx:0.5218, cy:0.5047, size:0.1307, rot:-1 }, // 100k_ohm
+  { src:"ornekler/ornek3.jpg", cx:0.4868, cy:0.4921, size:0.1266, rot:-2 }, // 2k2_ohm
+  { src:"ornekler/ornek4.jpg", cx:0.5083, cy:0.5340, size:0.1293, rot:-6 }, // 3k3_ohm
+];
+
+/* ===== Saf mantık (test edilebilir) ===== */
+const DIGIT = { siyah:0, kahverengi:1, kirmizi:2, turuncu:3, sari:4, yesil:5, mavi:6, mor:7, gri:8, beyaz:9 };
+const MULT  = { altin:-1, gumus:-2 };
+const NAMES = { siyah:"Siyah", kahverengi:"Kahverengi", kirmizi:"Kırmızı", turuncu:"Turuncu", sari:"Sarı",
+                yesil:"Yeşil", mavi:"Mavi", mor:"Mor", gri:"Gri", beyaz:"Beyaz", altin:"Altın", gumus:"Gümüş" };
+const HEX = { siyah:"#111", kahverengi:"#6b3e1b", kirmizi:"#d02020", turuncu:"#f07a10", sari:"#f2d21b",
+              yesil:"#2e9e3e", mavi:"#2a5bd7", mor:"#7a3fb5", gri:"#888", beyaz:"#f4f4f4", altin:"#c9a227", gumus:"#c0c0c0" };
+function norm(s){ return s.toLowerCase().replace(/ı/g,"i").replace(/ş/g,"s").replace(/ğ/g,"g").replace(/ü/g,"u").replace(/ö/g,"o").replace(/ç/g,"c").replace(/İ/g,"i").trim(); }
+
+/* wins: [{x, label, p}], x pencere merkezi (0-1, şeridin solundan) -> bantlar */
+function mergeBands(wins){
+  const bands = []; let run = null;
+  const flush = () => { if (run && run.n >= MIN_RUN) bands.push({ color:run.c, x:run.sum/run.n }); run = null; };
+  for (const w of wins){
+    const c = (w.label in DIGIT || w.label in MULT) && w.p >= MIN_PROB_USE ? w.label : null;
+    if (c && run && run.c === c){ run.n++; run.sum += w.x; }
+    else { flush(); if (c) run = { c, n:1, sum:w.x }; }
+  }
+  flush();
+  return bands;
+}
+/* Okuma yönünü bul: altın (tolerans) sona gelmeli; yoksa bantların yığıldığı uç başlangıçtır */
+function orient(bands){
+  if (!bands.length) return bands;
+  const gi = bands.findIndex(b => b.color === "altin" || b.color === "gumus");
+  if (gi >= 0){
+    const goldX = bands[gi].x;
+    const mean = bands.reduce((s,b)=>s+b.x,0)/bands.length;
+    return goldX > mean ? bands : bands.slice().reverse();
+  }
+  const left = bands[0].x, right = 1 - bands[bands.length-1].x;
+  return left <= right ? bands : bands.slice().reverse();
+}
+function compute(colors){
+  /* colors: sıralı renk adları (okuma yönünde). 3 veya 4 bant (3.sü çarpan, 4.sü tolerans) */
+  if (colors.length < 3) return null;
+  const d1 = DIGIT[colors[0]], d2 = DIGIT[colors[1]];
+  if (d1 === undefined || d2 === undefined) return null;
+  let m = DIGIT[colors[2]];
+  let mult;
+  if (m !== undefined) mult = Math.pow(10, m);
+  else if (colors[2] in MULT) mult = Math.pow(10, MULT[colors[2]]);
+  else return null;
+  const ohm = (d1*10 + d2) * mult;
+  let tol = "±%20";
+  if (colors[3] === "altin") tol = "±%5"; else if (colors[3] === "gumus") tol = "±%10";
+  else if (colors[3] === "kahverengi") tol = "±%1"; else if (colors[3] === "kirmizi") tol = "±%2";
+  return { ohm, tol };
+}
+function fmt(ohm){
+  const t = (n) => (Math.round(n*100)/100).toString().replace(".", ",");
+  if (ohm >= 1e6) return t(ohm/1e6) + " MΩ";
+  if (ohm >= 1e3) return t(ohm/1e3) + " kΩ";
+  return t(ohm) + " Ω";
+}
+
+/* ===== Uygulama ===== */
+let model = null, img = null;
+const frame = { cx:0, cy:0, size:0.3, rot:0 };   // cx,cy görüntü pikseli
+let bandColors = [];
+
+const $ = id => document.getElementById(id);
+const view = $("view"), vctx = view.getContext("2d");
+function setStatus(t, err){ const s=$("status"); s.textContent=t; s.className = "status" + (err ? " err" : ""); }
+
+async function loadModel(){
+  try {
+    if (MODEL_URL.startsWith("BURAYA")) { setStatus("Model bağlantısı henüz eklenmedi.", true); return; }
+    model = await tmImage.load(MODEL_URL + "model.json", MODEL_URL + "metadata.json");
+    setStatus("Hazır. Bir fotoğraf yükle veya örnek seç.");
+  } catch(e){
+    console.error(e);
+    setStatus("Model yüklenemedi. İnternet bağlantını kontrol edip sayfayı yenile.", true);
+  }
+}
+function loadImage(src, preset){
+  const im = new Image();
+  im.crossOrigin = "anonymous";
+  im.onload = () => {
+    img = im;
+    const scale = Math.min(1, 1600 / Math.max(im.width, im.height));
+    view.width = Math.round(im.width*scale); view.height = Math.round(im.height*scale);
+    img._scale = scale;
+    frame.cx = view.width * (preset?.cx ?? 0.5); frame.cy = view.height * (preset?.cy ?? 0.5);
+    frame.size = preset?.size ?? 0.3; frame.rot = preset?.rot ?? 0;
+    $("size").value = Math.round(frame.size*100); $("rot").value = frame.rot;
+    $("work").hidden = false; $("out").hidden = true;
+    draw();
+    setStatus(model ? "Çerçeveyi direncin üzerine oturtup Oku'ya bas." : "Model hazır değil.", !model);
+  };
+  im.onerror = () => setStatus("Fotoğraf açılamadı. Başka bir dosya dene.", true);
+  im.src = src;
+}
+function rectDims(){ const L = view.width*frame.size; return { L, H: L/ASPECT }; }
+function draw(){
+  if (!img) return;
+  vctx.setTransform(1,0,0,1,0,0);
+  vctx.drawImage(img, 0, 0, view.width, view.height);
+  const { L, H } = rectDims();
+  vctx.save();
+  vctx.translate(frame.cx, frame.cy); vctx.rotate(frame.rot*Math.PI/180);
+  vctx.lineWidth = Math.max(2, view.width/320);
+  vctx.strokeStyle = "#00e676"; vctx.setLineDash([8,6]);
+  vctx.strokeRect(-L/2, -H/2, L, H);
+  vctx.setLineDash([]);
+  vctx.restore();
+  $("rotv").textContent = frame.rot + "°"; $("sizev").textContent = Math.round(frame.size*100) + "%";
+}
+/* Çerçevenin içini yatay şerit olarak çıkar */
+function extractStrip(){
+  const { L, H } = rectDims();
+  const c = document.createElement("canvas"); c.width = Math.round(L); c.height = Math.round(H);
+  const x = c.getContext("2d");
+  x.translate(c.width/2, c.height/2); x.rotate(-frame.rot*Math.PI/180); x.translate(-frame.cx, -frame.cy);
+  x.drawImage(img, 0, 0, view.width, view.height);
+  return c;
+}
+async function readResistor(){
+  if (!model){ setStatus("Model hazır değil.", true); return; }
+  if (!img) return;
+  $("read").disabled = true; setStatus("Okunuyor…");
+  try {
+    const strip = extractStrip();
+    const W = strip.width, Hh = strip.height;
+    const ww = Math.max(4, Math.round(W*WIN_W)), st = Math.max(1, Math.round(W*STEP));
+    const tmp = document.createElement("canvas"); tmp.width = 224; tmp.height = 224;
+    const tctx = tmp.getContext("2d");
+    const raw = [];
+    for (let x = 0; x + ww <= W; x += st){
+      tctx.drawImage(strip, x, 0, ww, Hh, 0, 0, 224, 224);
+      const pred = await model.predict(tmp);
+      const pr = {}; for (const p of pred) pr[norm(p.className)] = p.probability;
+      raw.push({ x:(x + ww/2)/W, pr });
+    }
+    /* 3 pencerelik yumuşatma: komşu pencerelerin olasılıklarını ortala */
+    const labels = Object.keys(raw[0].pr);
+    const sm = raw.map((r, i) => {
+      const pr = {}; for (const k of labels){ let a = 0, n = 0; for (let j = i-1; j <= i+1; j++) if (raw[j]){ a += raw[j].pr[k]; n++; } pr[k] = a/n; }
+      return { x:r.x, pr };
+    });
+    const toWins = (minP) => sm.map(r => { let bl = labels[0]; for (const k of labels) if (r.pr[k] > r.pr[bl]) bl = k; return { x:r.x, label:bl, p:r.pr[bl] }; });
+    lastDebug = sm.map(r => { const t = Object.entries(r.pr).sort((a,b)=>b[1]-a[1]).slice(0,2); return Math.round(r.x*100)+"%  "+t.map(([k,v])=>k+" "+Math.round(v*100)).join(" | "); }).join("\n");
+    let bands = orient(mergeBands(toWins(MIN_PROB)));
+    if (bands.length < 3){ const old = MIN_PROB_USE; MIN_PROB_USE = 0.3; bands = orient(mergeBands(toWins(0.3))); MIN_PROB_USE = old; }
+    bandColors = bands.map(b => b.color);
+    showBands();
+    if (bandColors.length < 3) setStatus("Yeterli bant bulunamadı (" + bandColors.length + "). Çerçeveyi direncin gövdesine tam oturtup tekrar dene ya da aşağıdan bant ekle.", true);
+    else setStatus("Bitti. Yanlış bant varsa listeden düzelt.");
+  } catch(e){ console.error(e); setStatus("Okuma sırasında hata oluştu. Tekrar dene.", true); }
+  $("read").disabled = false;
+}
+function showBands(){
+  $("out").hidden = false;
+  const box = $("bands"); box.innerHTML = "";
+  bandColors.forEach((c, i) => {
+    const d = document.createElement("div"); d.className = "band";
+    d.innerHTML = '<div class="sw" style="background:'+(HEX[c]||"#ccc")+'"></div>';
+    const sel = document.createElement("select");
+    Object.keys(NAMES).forEach(k => { const o = document.createElement("option"); o.value = k; o.textContent = NAMES[k]; if (k === c) o.selected = true; sel.appendChild(o); });
+    sel.onchange = () => { bandColors[i] = sel.value; showBands(); };
+    const rm = document.createElement("button"); rm.textContent = "×"; rm.title = "Bandı sil"; rm.onclick = () => { bandColors.splice(i,1); showBands(); };
+    d.appendChild(sel); d.appendChild(rm); box.appendChild(d);
+  });
+  const add = document.createElement("button"); add.textContent = "+ Bant ekle"; add.onclick = () => { bandColors.push("altin"); showBands(); };
+  box.appendChild(add);
+  $("dbg").textContent = lastDebug;
+  const r = compute(bandColors);
+  $("value").textContent = r ? fmt(r.ohm) : "Değer hesaplanamadı";
+  $("tol").textContent = r ? "Tolerans " + r.tol : "";
+}
+
+/* Etkileşim */
+let drag = null;
+function pt(e){ const r = view.getBoundingClientRect(); return { x:(e.clientX-r.left)*view.width/r.width, y:(e.clientY-r.top)*view.height/r.height }; }
+view.addEventListener("pointerdown", e => { view.setPointerCapture(e.pointerId); const p = pt(e); drag = { dx:frame.cx-p.x, dy:frame.cy-p.y }; });
+view.addEventListener("pointermove", e => { if (!drag) return; const p = pt(e); frame.cx = p.x+drag.dx; frame.cy = p.y+drag.dy; draw(); });
+view.addEventListener("pointerup", () => drag = null);
+$("rot").oninput = e => { frame.rot = +e.target.value; draw(); };
+$("size").oninput = e => { frame.size = +e.target.value/100; draw(); };
+$("read").onclick = readResistor;
+for (const id of ["file","cam"]) $(id).onchange = e => { const f = e.target.files[0]; if (f) loadImage(URL.createObjectURL(f)); };
+SAMPLES.forEach(s => { const i = new Image(); i.src = s.src; i.alt = "örnek"; i.onclick = () => loadImage(s.src, s); $("gal").appendChild(i); });
+if (!SAMPLES.length) $("gal").innerHTML = '<span class="small">Örnekler eklenecek.</span>';
+loadModel();
+</script>
+</body>
+</html>
